@@ -362,6 +362,40 @@
   // very first paint instead of jumping once our script catches up.
   const shift = { W: 0, tt: 0 };
 
+  // The "Create" (+) button in Google's left rail: a ~56px rounded square with a shadow. Returns its left edge.
+  function findRailButtonLeft() {
+    for (const e of document.querySelectorAll('button, [role="button"]')) {
+      if (root && root.contains(e)) continue;
+      const r = e.getBoundingClientRect();
+      if (r.width < 40 || r.width > 64 || r.height < 40 || r.height > 64 || r.left < 0 || r.left > 160 || r.top < 40 || r.top > 400) continue;
+      const looks = (n) => {
+        if (!n) return false;
+        const cs = getComputedStyle(n);
+        const rad = parseFloat(cs.borderTopLeftRadius);
+        return rad >= 10 && rad <= r.width / 2 - 2 && cs.boxShadow !== 'none';
+      };
+      if (looks(e) || looks(e.firstElementChild)) return r.left;
+    }
+    return null;
+  }
+
+  // When the sidebar is collapsed the calendar starts at the window edge, a little left of the + button.
+  // Inset the columns so their left edge lines up with it. Only for a small, plausible offset.
+  let lastPad = 0;
+  function railPad(main) {
+    const de = document.documentElement;
+    const mr = main.getBoundingClientRect();
+    const margin = de.classList.contains('gtz-on') ? parseFloat(getComputedStyle(main).marginLeft) || 0 : 0;
+    const origLeft = mr.left - margin; // where the calendar starts without our shift (same frame, so animation-proof)
+    const btn = findRailButtonLeft();
+    const d = btn == null ? null : btn - origLeft;
+    let pad = 0;
+    if (d != null && d >= 4 && d <= 48) pad = Math.round(d * 100) / 100;
+    else if (d != null && lastPad > 0 && Math.abs(d - lastPad) <= 3) pad = lastPad; // no flip-flopping
+    lastPad = pad;
+    return pad;
+  }
+
   function applyShift(W) {
     const de = document.documentElement;
     if (shift.W === W && de.classList.contains('gtz-on')) return;
@@ -450,6 +484,16 @@
 
   const DAY_RE = /^(\d{1,2})(?:\s+\p{L}[\p{L}.]*)?$/u;
   let calib = null; // { dy, spacing }: where Google's hour lines sit relative to the label text centres, measured from the red now-line
+  // Short activity log for "Copy diagnostics": what keeps moving or being rebuilt.
+  const trace = [];
+  const counts = {};
+  let lastKeyParts = null;
+  const GEO_NAMES = ['mainLeft', 'dstX', 'dstTop', 'mainTop', 'mainW', 'mainH', 'bandTop', 'bandBottom', 'headTop', 'nowTop', 'rows'];
+  function note(kind, data) {
+    counts[kind] = (counts[kind] || 0) + 1;
+    trace.push({ t: Math.round(performance.now()), kind, ...data });
+    if (trace.length > 50) trace.shift();
+  }
   let tzCheck = null; // { home, status: 'match'|'mismatch', diffMin, at } from the red now-line
 
   const addDays = (dt, n) => {
@@ -564,15 +608,18 @@
       // Google re-renders the grid during some transitions; don't tear down
       // (and make the page jump) until the grid has been missing for a while.
       if (!zones.length || !main || ++missCount >= 6) {
+        note('teardown', { zones: zones.length, main: !!main, misses: missCount });
         teardown();
       } else {
+        note('miss', { n: missCount });
         schedule(200); // keep what's on screen; the grid is mid re-render
       }
       return;
     }
     missCount = 0;
 
-    const W = zones.length * COL_W;
+    const pad = railPad(main);
+    const W = zones.length * COL_W + pad; // shift = the columns plus any inset
     applyShift(W);
 
     const rootEl = ensureRoot();
@@ -603,9 +650,14 @@
 
     const noon = zonedToInstant(date.y, date.m, date.d, 12, 0, home);
     const sig = [offsetMs(home, noon), ...zones.map((z) => offsetMs(z.tz, noon)), ...zones.map((z) => abbreviation(z.tz, noon, z.label))];
-    const key = JSON.stringify([zones, settings.hour12, home, sig, found.firstHour, found.items.length, labelStyle.color, labelStyle.fontSize, changes, dayHdr ? dayHdr.length : 0]);
+    const keyParts = [zones, settings.hour12, home, sig, found.firstHour, found.items.length, labelStyle.color, labelStyle.fontSize, changes, dayHdr ? dayHdr.length : 0, pad];
+    const key = JSON.stringify(keyParts);
 
     if (!S || key !== builtKey || S.main !== main) {
+      const KEY_NAMES = ['zones', 'hour12', 'home', 'offsets', 'firstHour', 'labelCount', 'color', 'fontSize', 'dstChanges', 'dayCount', 'inset'];
+      const why = !S ? 'first' : S.main !== main ? 'main replaced' : keyParts.map((v, i) => (JSON.stringify(v) !== JSON.stringify((lastKeyParts || [])[i]) ? KEY_NAMES[i] : null)).filter(Boolean).join(',');
+      note('rebuild', { why, labels: found.items.length, days: dayHdr ? dayHdr.length : 0 });
+      lastKeyParts = keyParts;
       setHot(-1);
       builtKey = key;
       const cellsEl = rootEl.querySelector('.gtz-cells');
@@ -645,7 +697,7 @@
         });
       });
 
-      S = { main, W, rows, headEls, cellsEl, dst, hot: -1, geo: '', pill: null, cy: [], vis: [], rowSig: [] };
+      S = { main, W, pad, rows, headEls, cellsEl, dst, hot: -1, geo: '', pill: null, cy: [], vis: [], rowSig: [] };
     }
 
     Object.assign(S, {
@@ -727,7 +779,7 @@
     }
     S.spacing = (cy[n - 1] - cy[0]) / (n - 1); // density changes just move the rows
 
-    const freeLeft = mRect.left - S.W;
+    const freeLeft = mRect.left - S.W + S.pad; // left edge of the first column
     const gutterRight = labelRight + 6;
 
     // Heading row: Google's tz caption if present, else the top of the card.
@@ -797,8 +849,18 @@
       }
     }
 
-    const geo = [Math.round(mRect.left), dstGeo.map(Math.round).join(','), Math.round(dstTop), Math.round(mRect.top), Math.round(mRect.width), Math.round(mRect.height), Math.round(band.top), Math.round(band.bottom), Math.round(headTop), lineRect ? Math.round(lineRect.top) : 'x', cy.map((v) => Math.round(v * 2)).join(',')].join('|');
+    const geoParts = [Math.round(mRect.left), dstGeo.map(Math.round).join(','), Math.round(dstTop), Math.round(mRect.top), Math.round(mRect.width), Math.round(mRect.height), Math.round(band.top), Math.round(band.bottom), Math.round(headTop), lineRect ? Math.round(lineRect.top) : 'x', cy.map((v) => Math.round(v * 2)).join(',')];
+    const geo = geoParts.join('|');
     if (!force && geo === S.geo) return;
+    {
+      const prev = S.geoParts || [];
+      const diff = [];
+      geoParts.forEach((v, i) => {
+        if (v !== prev[i]) diff.push(i === 10 ? `rows(first ${String(prev[i]).split(',')[0]}→${String(v).split(',')[0]})` : `${GEO_NAMES[i]} ${prev[i]}→${v}`);
+      });
+      note('geo', { d: diff.join('; ') + (force ? ' [forced]' : '') });
+      S.geoParts = geoParts;
+    }
     S.geo = geo;
     S.moved = true;
     S.cy = cy;
@@ -900,6 +962,7 @@
   // ResizeObserver callbacks run after layout and before paint in the same frame,
   // so repositioning here means no frame is ever painted with stale positions.
   const ro = new ResizeObserver(() => {
+    counts.resizeObserver = (counts.resizeObserver || 0) + 1;
     try {
       track(false);
     } catch (e) {
@@ -1029,12 +1092,30 @@
     }
     // Centre of Google's hour line: found directly, else measured from the red now-line,
     // else the top edge of the label's hour cell, else the label centre.
-    const dy = S.guideFound != null ? S.guideFound : calib && Math.abs(calib.spacing - S.spacing) < 1.5 ? calib.dy : S.guideCell != null ? S.guideCell : 0;
+    // A directly found line only counts when it agrees with the estimate: near the first and last hours the
+    // grid's own top/bottom edge is also a thin line within reach, and must not be mistaken for the hour line.
+    const est = calib && Math.abs(calib.spacing - S.spacing) < 1.5 ? calib.dy : S.guideCell != null ? S.guideCell : null;
+    const dy = S.guideFound != null && Math.abs(S.guideFound - (est != null ? est : 0)) <= (est != null ? 3 : 4) ? S.guideFound : est != null ? est : 0;
     // 2px, centred on the line, so it covers Google's 1px line whichever pixel row it landed on.
     g.style.left = `${geom.gutterRight}px`;
     g.style.width = `${Math.max(0, (S.guideRight || geom.right) - geom.gutterRight)}px`;
     g.style.top = `${Math.round(S.cy[i] + dy - 1)}px`;
     g.classList.add('gtz-show');
+  }
+
+  // Activity log and environment, for the popup's "Copy diagnostics" (temporary debugging aid).
+  function diagnostics() {
+    const mr = S && S.main ? S.main.getBoundingClientRect() : null;
+    return {
+      dpr: devicePixelRatio,
+      inner: [innerWidth, innerHeight],
+      outer: [outerWidth, outerHeight],
+      spacing: S ? Math.round(S.spacing * 100) / 100 : null,
+      main: mr ? [Math.round(mr.left), Math.round(mr.top), Math.round(mr.width), Math.round(mr.height)] : null,
+      counts,
+      now: Math.round(performance.now()),
+      trace: trace.slice(-45),
+    };
   }
 
   function setHot(idx) {
@@ -1078,7 +1159,9 @@
 
   try {
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-      if (msg && msg.type === 'gtz-status') {
+      if (msg && msg.type === 'gtz-diagnostics') {
+        reply(diagnostics());
+      } else if (msg && msg.type === 'gtz-status') {
         const home = homeTz();
         reply({ home, tzCheck: tzCheck && tzCheck.home === home ? tzCheck : null });
       }
@@ -1132,6 +1215,7 @@
   function start() {
     observer.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('resize', () => {
+      note('window-resize', { w: innerWidth, h: innerHeight, dpr: devicePixelRatio });
       kick(500);
       schedule(150);
     });

@@ -136,7 +136,7 @@ sc.addEventListener('scroll', () => { g2.style.transform = 'translateY(' + (-sc.
 localStorage.removeItem('gtz');
 window.chrome = {
   storage: { sync: { get: (d, cb) => cb(Object.assign({}, d, { zones: SCEN.zones.map(tz => ({ tz, label: '' })) })), set() {} }, onChanged: { addListener() {} } },
-  runtime: { onMessage: { addListener() {} } },
+  runtime: { onMessage: { addListener(f) { window.__lis = f; } } },
 };
 
 if (scenario === 'hover') {
