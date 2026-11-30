@@ -4,6 +4,8 @@ A Chrome extension that adds extra timezone columns to the left of the Google Ca
 time grid (Day / Week views), laid out like Notion Calendar. Your calendar's own timezone
 column stays Google's.
 
+![World Time for Google Calendar: extra timezone columns beside the Google Calendar time grid, with the 11:00 row highlighted across every timezone and a line across the grid](docs/banner.jpg)
+
 ## Screenshots
 
 *(Rendered from `test/demo.html` with made-up events, running the real extension script.)*
@@ -88,6 +90,8 @@ listing text, permission justifications and privacy disclosures to paste into th
 
 - `test/demo.html` is the page the README screenshots come from: open `/test/demo.html?s=hover|dst|next&compact=1`
   (viewport ~1024x640) with the folder served by `python3 -m http.server`. It uses made-up events.
+- `test/banner.html` composes the README banner around the demo page (open it at 1200x600, wait for the columns to
+  appear, hover the 11:00 row, and screenshot).
 - `test/popup-test.html` renders the real popup with a faked `chrome.*` API (same server, `/test/popup-test.html`).
 - `test/mock2.html` is a stand-in page for exercising the content script without Google Calendar
   (serve the folder with `python3 -m http.server` and open `/test/mock2.html`).
