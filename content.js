@@ -484,16 +484,6 @@
 
   const DAY_RE = /^(\d{1,2})(?:\s+\p{L}[\p{L}.]*)?$/u;
   let calib = null; // { dy, spacing }: where Google's hour lines sit relative to the label text centres, measured from the red now-line
-  // Short activity log for "Copy diagnostics": what keeps moving or being rebuilt.
-  const trace = [];
-  const counts = {};
-  let lastKeyParts = null;
-  const GEO_NAMES = ['mainLeft', 'dstX', 'dstTop', 'mainTop', 'mainW', 'mainH', 'bandTop', 'bandBottom', 'headTop', 'nowTop', 'rows'];
-  function note(kind, data) {
-    counts[kind] = (counts[kind] || 0) + 1;
-    trace.push({ t: Math.round(performance.now()), kind, ...data });
-    if (trace.length > 50) trace.shift();
-  }
   let tzCheck = null; // { home, status: 'match'|'mismatch', diffMin, at } from the red now-line
 
   const addDays = (dt, n) => {
@@ -608,10 +598,8 @@
       // Google re-renders the grid during some transitions; don't tear down
       // (and make the page jump) until the grid has been missing for a while.
       if (!zones.length || !main || ++missCount >= 6) {
-        note('teardown', { zones: zones.length, main: !!main, misses: missCount });
         teardown();
       } else {
-        note('miss', { n: missCount });
         schedule(200); // keep what's on screen; the grid is mid re-render
       }
       return;
@@ -654,10 +642,6 @@
     const key = JSON.stringify(keyParts);
 
     if (!S || key !== builtKey || S.main !== main) {
-      const KEY_NAMES = ['zones', 'hour12', 'home', 'offsets', 'firstHour', 'labelCount', 'color', 'fontSize', 'dstChanges', 'dayCount', 'inset'];
-      const why = !S ? 'first' : S.main !== main ? 'main replaced' : keyParts.map((v, i) => (JSON.stringify(v) !== JSON.stringify((lastKeyParts || [])[i]) ? KEY_NAMES[i] : null)).filter(Boolean).join(',');
-      note('rebuild', { why, labels: found.items.length, days: dayHdr ? dayHdr.length : 0 });
-      lastKeyParts = keyParts;
       setHot(-1);
       builtKey = key;
       const cellsEl = rootEl.querySelector('.gtz-cells');
@@ -849,18 +833,8 @@
       }
     }
 
-    const geoParts = [Math.round(mRect.left), dstGeo.map(Math.round).join(','), Math.round(dstTop), Math.round(mRect.top), Math.round(mRect.width), Math.round(mRect.height), Math.round(band.top), Math.round(band.bottom), Math.round(headTop), lineRect ? Math.round(lineRect.top) : 'x', cy.map((v) => Math.round(v * 2)).join(',')];
-    const geo = geoParts.join('|');
+    const geo = [Math.round(mRect.left), dstGeo.map(Math.round).join(','), Math.round(dstTop), Math.round(mRect.top), Math.round(mRect.width), Math.round(mRect.height), Math.round(band.top), Math.round(band.bottom), Math.round(headTop), lineRect ? Math.round(lineRect.top) : 'x', cy.map((v) => Math.round(v * 2)).join(',')].join('|');
     if (!force && geo === S.geo) return;
-    {
-      const prev = S.geoParts || [];
-      const diff = [];
-      geoParts.forEach((v, i) => {
-        if (v !== prev[i]) diff.push(i === 10 ? `rows(first ${String(prev[i]).split(',')[0]}→${String(v).split(',')[0]})` : `${GEO_NAMES[i]} ${prev[i]}→${v}`);
-      });
-      note('geo', { d: diff.join('; ') + (force ? ' [forced]' : '') });
-      S.geoParts = geoParts;
-    }
     S.geo = geo;
     S.moved = true;
     S.cy = cy;
@@ -962,7 +936,6 @@
   // ResizeObserver callbacks run after layout and before paint in the same frame,
   // so repositioning here means no frame is ever painted with stale positions.
   const ro = new ResizeObserver(() => {
-    counts.resizeObserver = (counts.resizeObserver || 0) + 1;
     try {
       track(false);
     } catch (e) {
@@ -1103,21 +1076,6 @@
     g.classList.add('gtz-show');
   }
 
-  // Activity log and environment, for the popup's "Copy diagnostics" (temporary debugging aid).
-  function diagnostics() {
-    const mr = S && S.main ? S.main.getBoundingClientRect() : null;
-    return {
-      dpr: devicePixelRatio,
-      inner: [innerWidth, innerHeight],
-      outer: [outerWidth, outerHeight],
-      spacing: S ? Math.round(S.spacing * 100) / 100 : null,
-      main: mr ? [Math.round(mr.left), Math.round(mr.top), Math.round(mr.width), Math.round(mr.height)] : null,
-      counts,
-      now: Math.round(performance.now()),
-      trace: trace.slice(-45),
-    };
-  }
-
   function setHot(idx) {
     if (!S || S.hot === idx) return;
     S.hot = idx;
@@ -1159,9 +1117,7 @@
 
   try {
     chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-      if (msg && msg.type === 'gtz-diagnostics') {
-        reply(diagnostics());
-      } else if (msg && msg.type === 'gtz-status') {
+      if (msg && msg.type === 'gtz-status') {
         const home = homeTz();
         reply({ home, tzCheck: tzCheck && tzCheck.home === home ? tzCheck : null });
       }
@@ -1215,7 +1171,6 @@
   function start() {
     observer.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('resize', () => {
-      note('window-resize', { w: innerWidth, h: innerHeight, dpr: devicePixelRatio });
       kick(500);
       schedule(150);
     });
